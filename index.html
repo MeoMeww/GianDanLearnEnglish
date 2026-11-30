@@ -6,6 +6,7 @@
 <title>SubFill</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=DM+Mono:wght@400;500&display=swap">
+<script src="https://cdn.jsdelivr.net/npm/compromise@14.14.0/builds/compromise.min.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/compromise@14.14.0/builds/compromise.js';document.head.appendChild(s)"></script>
 <style>
 /* Layout: one working column (max 820px) — header strip, source panel, then a single focused sentence card with a slim score rail above it. */
 :root{
@@ -143,6 +144,16 @@ kbd{font-family:var(--font-mono);font-size:.75rem;border:1px solid var(--line);b
         <button type="button" data-d="full" aria-pressed="false">Full · cả câu</button>
       </div>
     </div>
+    <div class="row" style="flex-basis:100%">
+      <span class="eyebrow">Từ loại</span>
+      <div class="seg" id="posSel" role="group" aria-label="Từ loại được xóa">
+        <button type="button" data-p="all" aria-pressed="true">Không giới hạn</button>
+        <button type="button" data-p="na" aria-pressed="false">Danh từ – Tính từ</button>
+        <button type="button" data-p="av" aria-pressed="false">Tính từ – Động từ</button>
+        <button type="button" data-p="nv" aria-pressed="false">Danh từ – Động từ</button>
+      </div>
+      <span class="small muted" id="posNote"></span>
+    </div>
   </header>
 
   <!-- SOURCE -->
@@ -257,7 +268,7 @@ kbd{font-family:var(--font-mono);font-size:.75rem;border:1px solid var(--line);b
 <script>
 /* ============ STATE ============ */
 const S = {
-  videoId:null, audioUrl:null, allSentences:[], sentences:[], order:[], idx:0, difficulty:'easy', mode:'blank',
+  videoId:null, audioUrl:null, allSentences:[], sentences:[], order:[], idx:0, difficulty:'easy', mode:'blank', pos:'all',
   blanks:[], total:0, correct:0, checked:false, log:[], hintUsed:false
 };
 const $ = id => document.getElementById(id);
@@ -543,9 +554,41 @@ function wordScore(tokens,i){
   if(isCapMid(tokens,i)) s+=0.5;                            // places, nationalities, brands (person names already removed)
   return s;
 }
+/* ---- Part-of-speech tagging (compromise, loaded from CDN; optional) ---- */
+const POS_LABEL={all:'',na:'danh từ / tính từ',av:'tính từ / động từ',nv:'danh từ / động từ'};
+const posCache=new Map();
+function posTagsFor(tokens){
+  const key=tokens.join(' '); if(posCache.has(key)) return posCache.get(key);
+  let res=null;
+  try{
+    if(typeof nlp==='function'){
+      const terms=nlp(key).json({terms:true}).flatMap(s=>s.terms);
+      // align compromise terms with our whitespace tokens (a token may span several terms, e.g. hyphenated words)
+      res=tokens.map(()=>new Set()); let j=0;
+      for(let i=0;i<tokens.length&&j<terms.length;i++){
+        const target=norm(tokens[i]); if(!target){ continue; }
+        let acc='', k=j;
+        while(k<terms.length){ const tn=norm(terms[k].text||''); acc+=tn; (terms[k].tags||[]).forEach(t=>res[i].add(t)); k++; if(acc.length>=target.length||!tn&&acc===target) break; if(!target.startsWith(acc)) break; }
+        if(acc===target) j=k; else { res[i]=new Set(); j=k; } // misaligned: keep going
+      }
+    }
+  }catch(e){ res=null; }
+  posCache.set(key,res); return res;
+}
+const AUX=new Set(['be','been','being','is','are','was','were','am','have','has','had','having','do','does','did','done','get','got','gotten']);
+function classOk(tags,core){
+  if(S.pos==='all'||!tags) return true;
+  const has=t=>tags.has(t);
+  const noun=has('Noun')&&!has('Pronoun'), verb=has('Verb')&&!has('Auxiliary')&&!has('Modal')&&!has('Copula')&&!AUX.has(core), adj=has('Adjective');
+  return S.pos==='na' ? (noun||adj) : S.pos==='av' ? (adj||verb) : (noun||verb);
+}
 function pickBlanks(tokens, n){
-  const cand = tokens.map((t,i)=>({i,core:norm(t)}))
-    .filter(c=>(c.core.length>=3 || /^\d{2,}$/.test(c.core)) && /^[a-z0-9']+$/.test(c.core) && !isPersonName(tokens,c.i))
+  const tags = S.pos==='all' ? null : posTagsFor(tokens);
+  if(S.pos!=='all' && !tags) $('posNote').textContent='(bộ gán từ loại chưa tải được, đang dùng Không giới hạn)'; else $('posNote').textContent='';
+  let base = tokens.map((t,i)=>({i,core:norm(t)}))
+    .filter(c=>(c.core.length>=3 || /^\d{2,}$/.test(c.core)) && /^[a-z0-9']+$/.test(c.core) && !isPersonName(tokens,c.i));
+  if(tags){ const f=base.filter(c=>classOk(tags[c.i],c.core)); if(f.length) base=f; }
+  const cand = base
     .map(c=>({...c,score:wordScore(tokens,c.i)+Math.random()*1.8}))   // jitter keeps rounds different
     .sort((a,b)=>b.score-a.score);
   const used=new Set(), picked=[];
@@ -1016,6 +1059,13 @@ $('difficulty').addEventListener('click',e=>{
   if(!$('game').hidden && !S.checked) renderCard();
 });
 $('rangeSel').addEventListener('change',()=>{ applyRange(); stopPlayer(); startGame(); });
+$('posSel').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  S.pos=b.dataset.p; [...$('posSel').children].forEach(x=>x.setAttribute('aria-pressed',x===b));
+  try{ localStorage.setItem('subfill.pos',S.pos); }catch(err){}
+  if(!$('game').hidden && !S.checked && S.mode!=='full') renderCard();
+});
+try{ const sp=localStorage.getItem('subfill.pos'); if(sp&&POS_LABEL.hasOwnProperty(sp)){ S.pos=sp; [...$('posSel').children].forEach(x=>x.setAttribute('aria-pressed',x.dataset.p===sp)); } }catch(e){}
 $('checkBtn').addEventListener('click',check);
 $('nextBtn').addEventListener('click',next);
 $('skipBtn').addEventListener('click',skip);
