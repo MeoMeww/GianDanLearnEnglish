@@ -63,6 +63,11 @@ details{margin-top:8px}
 .status.err{background:var(--bad-soft);color:var(--bad)}
 .status.ok{background:var(--ok-soft);color:var(--ok)}
 .status.warn{background:var(--warn-soft);color:var(--warn)}
+.ytgrab{margin-top:12px;padding:12px 14px;border:1px dashed var(--accent);border-radius:12px}
+.ytgrab ol{margin:6px 0 0 18px;padding:0}
+.ytgrab li{margin:3px 0}
+.bm{display:inline-block;padding:6px 12px;border-radius:999px;background:var(--accent);color:#fff;font-weight:700;text-decoration:none;cursor:grab;user-select:none}
+.bm:active{cursor:grabbing}
 
 /* score rail */
 .rail{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center}
@@ -164,6 +169,15 @@ kbd{font-family:var(--font-mono);font-size:.75rem;border:1px solid var(--line);b
       <button type="button" id="sampleBtn" class="ghost">Dùng hội thoại mẫu</button>
     </form>
     <div id="status" class="status" style="margin-top:12px" hidden></div>
+    <details id="ytgrab" class="ytgrab">
+      <summary>YouTube chặn proxy? Lấy phụ đề bằng chính trình duyệt của bạn (luôn được)</summary>
+      <ol class="small">
+        <li>Kéo nút <a class="bm" id="bmLink" href="#" title="Kéo lên thanh dấu trang">📥 SubFill</a> lên <b>thanh dấu trang</b> (chưa thấy thanh này thì bấm <b>Ctrl+Shift+B</b>, trên Mac là <b>Cmd+Shift+B</b>). Chỉ cần làm một lần.</li>
+        <li>Mở video trên YouTube <button type="button" class="ghost small" id="openYtBtn">Mở video đang dán ↗</button>, rồi bấm dấu trang <b>📥 SubFill</b>.</li>
+        <li>SubFill tự mở và bắt đầu bài với phụ đề tiếng Anh của video đó.</li>
+      </ol>
+      <p class="small muted" style="margin:6px 0 0">Cách này dùng phụ đề mà trình phát YouTube trên máy bạn đã tải, nên YouTube không chặn. Dùng được trên Chrome, Edge, Cốc Cốc, Firefox trên máy tính.</p>
+    </details>
     <details id="manual">
       <summary>Không lấy được tự động? Dán transcript hoặc tải file .srt / .vtt</summary>
       <p class="small muted" style="margin:8px 0">Trên YouTube: mô tả video → <b>Show transcript</b> → chọn tất cả, sao chép, dán vào đây (dòng thời gian và dòng chữ xen kẽ đều được). Hoặc dán nội dung file .srt / .vtt / XML phụ đề.</p>
@@ -340,7 +354,7 @@ async function loadYouTube(u){
   setStatus((workerErr?'Proxy riêng bị YouTube chặn. ':'')+'Đang thử proxy công cộng (có thể chậm)…','warn');
   const html = await fetchText(`https://www.youtube.com/watch?v=${id}&hl=en`);
   const tracks = extractTracks(html);
-  if(!tracks.length) throw new Error('Video không có phụ đề (hoặc YouTube chặn proxy). Hãy dùng cách dán transcript bên dưới.');
+  if(!tracks.length) throw new Error('YouTube đang chặn proxy (hoặc video không có phụ đề)');
   const en = tracks.filter(t=>(t.languageCode||'').startsWith('en'));
   if(!en.length) throw new Error('Video không có phụ đề tiếng Anh. Có: '+tracks.map(t=>t.languageCode).join(', '));
   en.sort((a,b)=>(a.kind==='asr')-(b.kind==='asr'));
@@ -1038,7 +1052,7 @@ function applyRange(){
 $('urlForm').addEventListener('submit',async e=>{
   e.preventDefault(); const btn=$('loadBtn'); btn.disabled=true;
   try{ const {id,segs,title}=await loadYouTube($('url').value); setStatus(`Đã lấy ${segs.length} dòng phụ đề.`,'ok'); begin(segs,id,{title}); }
-  catch(err){ setStatus('Không lấy tự động được: '+err.message+'. Bạn có thể bấm "Lấy phụ đề" thử lại, hoặc dán transcript bên dưới.','err'); $('manual').open=true; }
+  catch(err){ setStatus('Không lấy tự động được: '+err.message+'. Dùng nút 📥 SubFill ngay bên dưới (lấy bằng trình duyệt của bạn, không bị chặn), hoặc dán transcript.','err'); $('ytgrab').open=true; }
   finally{ btn.disabled=false; }
 });
 $('sampleBtn').addEventListener('click',()=>begin(SAMPLE.map(t=>({start:null,dur:3,text:t})),null,{skipSave:true}));
@@ -1077,6 +1091,81 @@ $('againBtn').addEventListener('click',reset);
 const change=()=>{ stopPlayer(); $('game').hidden=true; $('result').hidden=true; $('source').hidden=false; $('library').hidden=false; $('audioSource').hidden=false; renderLib(); $('playerWrap').classList.remove('on'); $('aud').hidden=true; };
 $('changeBtn').addEventListener('click',change);
 $('changeBtn2').addEventListener('click',change);
+
+/* ============ YOUTUBE → SUBFILL (bookmarklet chạy trên tab YouTube của người dùng) ============
+   YouTube chặn proxy máy chủ, nhưng trình phát trên máy người dùng vẫn tải phụ đề bình thường.
+   Dấu trang bật phụ đề tiếng Anh, bắt đúng đường link phụ đề trình phát vừa tải (có mã chống bot),
+   đọc nội dung rồi gửi sang SubFill bằng postMessage. */
+function subfillGrab(APP){
+  var ORIGIN=new URL(APP).origin;
+  function toast(m,bad){var d=document.getElementById('subfill-toast');if(!d){d=document.createElement('div');d.id='subfill-toast';d.style.cssText='position:fixed;z-index:2147483647;top:16px;left:50%;transform:translateX(-50%);padding:12px 18px;border-radius:12px;font:600 15px/1.4 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.35);max-width:90vw;color:#fff';document.documentElement.appendChild(d);}d.style.background=bad?'#b3261e':'#1a73e8';d.textContent='SubFill: '+m;clearTimeout(d._t);d._t=setTimeout(function(){d.remove();},bad?10000:6000);}
+  if(location.origin===ORIGIN){toast('Hãy kéo nút này lên thanh dấu trang, rồi bấm nó khi đang xem video trên YouTube.',1);return;}
+  if(!/(^|\.)youtube\.com$/.test(location.hostname)){toast('Hãy mở một video trên YouTube rồi bấm lại dấu trang này.',1);return;}
+  var p=document.getElementById('movie_player');
+  var pr=p&&p.getPlayerResponse&&p.getPlayerResponse();
+  var vid=pr&&pr.videoDetails&&pr.videoDetails.videoId;
+  if(!vid){toast('Hãy mở trang xem video (youtube.com/watch?v=…) rồi bấm lại.',1);return;}
+  var tracks=(pr.captions&&pr.captions.playerCaptionsTracklistRenderer&&pr.captions.playerCaptionsTracklistRenderer.captionTracks)||[];
+  var en=tracks.filter(function(t){return /^en/.test(t.languageCode||'');}).sort(function(a,b){return (a.kind==='asr')-(b.kind==='asr');});
+  if(!en.length){toast('Video này không có phụ đề tiếng Anh'+(tracks.length?' (chỉ có: '+tracks.map(function(t){return t.languageCode;}).slice(0,8).join(', ')+')':'')+'.',1);return;}
+  var tr=en[0], asr=tr.kind==='asr';
+  var w=window.open(APP+'#ytimport','subfill');
+  if(!w){toast('Trình duyệt chặn cửa sổ mới. Cho phép pop-up cho youtube.com rồi bấm lại.',1);return;}
+  toast('Đang lấy phụ đề tiếng Anh…');
+  function match(n){if(n.indexOf('/api/timedtext')<0)return false;try{var u=new URL(n,location.href);return u.searchParams.get('v')===vid&&(u.searchParams.get('lang')||'')===tr.languageCode&&((u.searchParams.get('kind')==='asr')===asr)&&!!u.searchParams.get('pot');}catch(e){return false;}}
+  var found=null,obs=null;
+  try{obs=new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(!found&&match(e.name))found=e.name;});});obs.observe({type:'resource',buffered:true});}catch(e){}
+  performance.getEntriesByType('resource').forEach(function(e){if(match(e.name))found=e.name;});
+  var prevTrack={};try{prevTrack=p.getOption('captions','track')||{};}catch(e){}
+  var hadCC=!!(prevTrack&&prevTrack.languageCode);
+  var played=false,wasMuted=false;
+  function turnOn(){try{p.loadModule('captions');}catch(e){}try{p.setOption('captions','track',asr?{languageCode:tr.languageCode,kind:'asr'}:{languageCode:tr.languageCode});}catch(e){}}
+  if(!found){if(hadCC){try{p.unloadModule('captions');}catch(e){}setTimeout(turnOn,300);}else turnOn();}
+  var t0=Date.now();
+  (function wait(){
+    if(!found&&Date.now()-t0>3500&&!played){played=true;try{if(p.getPlayerState()!==1){wasMuted=p.isMuted();p.mute();p.playVideo();}else played='already';}catch(e){}}
+    if(!found&&Date.now()-t0<15000){setTimeout(wait,300);return;}
+    if(obs)try{obs.disconnect();}catch(e){}
+    if(played===true){try{p.pauseVideo();if(!wasMuted)p.unMute();}catch(e){}}
+    if(!hadCC){try{p.unloadModule('captions');}catch(e){}}
+    else if(prevTrack.languageCode!==tr.languageCode||(prevTrack.kind==='asr')!==asr){try{p.setOption('captions','track',prevTrack);}catch(e){}}
+    if(!found){toast('Không bắt được phụ đề. Bấm nút CC trên video để bật phụ đề tiếng Anh, rồi bấm lại dấu trang.',1);return;}
+    var u=new URL(found,location.href);u.searchParams.set('fmt','json3');
+    fetch(u.toString(),{credentials:'include'}).then(function(r){return r.text();}).then(function(txt){
+      var j=JSON.parse(txt),segs=[];
+      (j.events||[]).forEach(function(ev){var t=(ev.segs||[]).map(function(s){return s.utf8||'';}).join('').replace(/\s+/g,' ').trim();if(t)segs.push({start:(ev.tStartMs||0)/1000,dur:(ev.dDurationMs||3000)/1000,text:t});});
+      if(!segs.length)throw new Error('phụ đề rỗng');
+      var data={type:'subfill-yt',id:vid,title:pr.videoDetails.title||vid,kind:asr?'auto':'manual',segs:segs};
+      var tries=0,done=false;
+      function onMsg(e){if(e.origin===ORIGIN&&e.data&&e.data.type==='subfill-got'){done=true;window.removeEventListener('message',onMsg);toast('Đã gửi '+segs.length+' dòng phụ đề'+(asr?' (tự động)':'')+' sang SubFill ✓');}}
+      window.addEventListener('message',onMsg);
+      (function send(){if(done)return;if(w.closed){toast('Cửa sổ SubFill đã bị đóng. Bấm lại dấu trang.',1);return;}try{w.postMessage(data,ORIGIN);}catch(e){}if(++tries<60)setTimeout(send,500);else toast('SubFill không phản hồi. Bấm lại dấu trang.',1);})();
+    }).catch(function(e){toast('Lỗi khi đọc phụ đề: '+e.message,1);});
+  })();
+}
+(function(){
+  const APP=location.origin+location.pathname;
+  const a=$('bmLink');
+  a.href='javascript:'+encodeURIComponent('('+subfillGrab.toString()+')('+JSON.stringify(APP)+');void 0');
+  a.addEventListener('click',e=>{ e.preventDefault(); setStatus('Đừng bấm ở đây: hãy kéo nút 📥 SubFill lên thanh dấu trang, rồi bấm nó khi đang xem video trên YouTube.','warn'); });
+  $('openYtBtn').addEventListener('click',()=>{ const id=parseVideoId($('url').value||''); window.open(id?'https://www.youtube.com/watch?v='+id:'https://www.youtube.com/','_blank'); });
+  let lastKey='';
+  window.addEventListener('message',e=>{
+    if(!/^https:\/\/((www|m)\.)?youtube\.com$/.test(e.origin)) return;
+    const d=e.data; if(!d||d.type!=='subfill-yt'||!Array.isArray(d.segs)) return;
+    try{ e.source&&e.source.postMessage({type:'subfill-got'},e.origin); }catch(err){}
+    const id=/^[\w-]{11}$/.test(d.id||'')?d.id:null;
+    const segs=d.segs.slice(0,20000).filter(x=>x&&typeof x.text==='string'&&x.text.trim()).map(x=>({start:Number.isFinite(+x.start)?+x.start:null,dur:Number.isFinite(+x.dur)&&+x.dur>0?+x.dur:3,text:x.text.slice(0,600)}));
+    const key=(id||'')+':'+segs.length; if(key===lastKey) return; lastKey=key;
+    if(!segs.length){ setStatus('Nhận được phụ đề rỗng từ YouTube.','err'); return; }
+    if(id) $('url').value='https://www.youtube.com/watch?v='+id;
+    try{ history.replaceState(null,'',location.pathname+location.search); }catch(err){}
+    begin(segs,id,{title:String(d.title||id||'Video YouTube').slice(0,200)});
+    try{ window.focus(); }catch(err){}
+  });
+  const waitHint=()=>{ if(location.hash==='#ytimport') setStatus('Đang nhận phụ đề từ tab YouTube…'); };
+  waitHint(); window.addEventListener('hashchange',waitHint);
+})();
 </script>
 </body>
 </html>

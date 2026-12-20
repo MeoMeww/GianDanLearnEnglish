@@ -1,4 +1,4 @@
-// SubFill subtitle proxy — Cloudflare Worker (v2: InnerTube clients + watch-page fallback)
+// SubFill subtitle proxy — Cloudflare Worker (v3: ANDROID_VR/TV/embedded clients + visitorData + watch-page fallback)
 // GET https://<your-worker>.workers.dev/?v=VIDEO_ID[&lang=en][&debug=1]
 export default {
   async fetch(req, env) {
@@ -24,15 +24,17 @@ export default {
     const log = [];
     try {
       let tracks = [], title = v;
-      for (let attempt = 1; attempt <= 3 && !tracks.length; attempt++) {
+      let visitor = "", trackUA = UA["User-Agent"];
+      try { visitor = await visitorData(); log.push("visitorData: " + (visitor ? "ok" : "không có")); } catch (e) { log.push("visitorData: lỗi " + e.message); }
+      for (let attempt = 1; attempt <= 2 && !tracks.length; attempt++) {
         for (const client of CLIENTS) {
           try {
-            const r = await innertube(v, client);
+            const r = await innertube(v, client, visitor);
             log.push(`#${attempt} ${client.name}: status=${r.status}${r.reason ? " (" + r.reason + ")" : ""}, tracks=${r.tracks.length}`);
-            if (r.tracks.length) { tracks = r.tracks; title = r.title || title; break; }
+            if (r.tracks.length) { tracks = r.tracks; title = r.title || title; trackUA = r.ua; break; }
           } catch (e) { log.push(`#${attempt} ${client.name}: lỗi ${e.message}`); }
         }
-        if (!tracks.length && attempt < 3) await new Promise(r => setTimeout(r, 700 * attempt));
+        if (!tracks.length && attempt < 2) await new Promise(r => setTimeout(r, 900));
       }
       if (!tracks.length) {
         try {
@@ -51,7 +53,7 @@ export default {
       for (const t of cand) {
         const base = t.baseUrl.replace(/\\u0026/g, "&");
         for (const fmt of ["", "&fmt=srv3", "&fmt=json3"]) {
-          const resp = await fetch(base + fmt, { headers: UA });
+          const resp = await fetch(base + fmt, { headers: { ...UA, "User-Agent": trackUA } });
           const body = await resp.text();
           log.push(`timedtext ${t.kind || "manual"}${fmt || " (xml)"}: http=${resp.status}, bytes=${body.length}`);
           segs = fmt === "&fmt=json3" ? parseJson3(body) : parseXml(body);
@@ -110,23 +112,35 @@ const UA = {
   "Accept-Language": "en-US,en;q=0.9",
 };
 const CLIENTS = [
-  { name: "ANDROID", ctx: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 30, hl: "en", gl: "US" }, ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip", idName: 3 },
-  { name: "TVHTML5", ctx: { clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", clientVersion: "2.0", hl: "en", gl: "US" }, ua: UA["User-Agent"], idName: 85, embed: true },
+  // ANDROID_VR (YouTube trên kính Quest) hiện là client ít bị đòi đăng nhập/PO token nhất.
+  { name: "ANDROID_VR", ctx: { clientName: "ANDROID_VR", clientVersion: "1.62.27", deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L", hl: "en", gl: "US" }, ua: "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", idName: 28 },
+  { name: "TV", ctx: { clientName: "TVHTML5", clientVersion: "7.20250923.13.00", hl: "en", gl: "US" }, ua: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", idName: 7 },
+  { name: "WEB_EMBEDDED", ctx: { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20250923.21.00", hl: "en", gl: "US" }, ua: UA["User-Agent"], idName: 56, embed: true },
+  { name: "ANDROID", ctx: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 30, osName: "Android", osVersion: "11", hl: "en", gl: "US" }, ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip", idName: 3 },
   { name: "IOS", ctx: { clientName: "IOS", clientVersion: "20.10.4", deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82", hl: "en", gl: "US" }, ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", idName: 5 },
-  { name: "WEB", ctx: { clientName: "WEB", clientVersion: "2.20250312.04.00", hl: "en", gl: "US" }, ua: UA["User-Agent"], idName: 1 },
+  { name: "MWEB", ctx: { clientName: "MWEB", clientVersion: "2.20250925.01.00", hl: "en", gl: "US" }, ua: "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)", idName: 2 },
+  { name: "WEB", ctx: { clientName: "WEB", clientVersion: "2.20250925.01.00", hl: "en", gl: "US" }, ua: UA["User-Agent"], idName: 1 },
 ];
 
-async function innertube(v, client) {
-  const body = { context: { client: client.ctx }, videoId: v, contentCheckOk: true, racyCheckOk: true };
+// visitorData giống trình duyệt thật (YouTube ít chặn request có visitor id hơn).
+async function visitorData() {
+  const r = await fetch("https://www.youtube.com/sw.js_data", { headers: UA });
+  const t = await r.text();
+  const d = JSON.parse(t.replace(/^\)\]\}'/, ""));
+  return d?.[0]?.[2]?.[0]?.[0]?.[13] || "";
+}
+
+async function innertube(v, client, visitor) {
+  const ctx = { ...client.ctx };
+  if (visitor) ctx.visitorData = visitor;
+  const body = { context: { client: ctx }, videoId: v, contentCheckOk: true, racyCheckOk: true };
   if (client.embed) body.context.thirdParty = { embedUrl: "https://www.youtube.com/" };
-  const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "User-Agent": client.ua, "X-YouTube-Client-Name": String(client.idName), "X-YouTube-Client-Version": client.ctx.clientVersion, "Accept-Language": "en-US,en;q=0.9", "Origin": "https://www.youtube.com" },
-    body: JSON.stringify(body),
-  });
+  const headers = { "Content-Type": "application/json", "User-Agent": client.ua, "X-YouTube-Client-Name": String(client.idName), "X-YouTube-Client-Version": client.ctx.clientVersion, "Accept-Language": "en-US,en;q=0.9", "Origin": "https://www.youtube.com" };
+  if (visitor) headers["X-Goog-Visitor-Id"] = visitor;
+  const r = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-  return { status: data?.playabilityStatus?.status || r.status, reason: data?.playabilityStatus?.reason, tracks, title: data?.videoDetails?.title };
+  return { status: data?.playabilityStatus?.status || r.status, reason: data?.playabilityStatus?.reason, tracks, title: data?.videoDetails?.title, ua: client.ua };
 }
 
 async function watchPage(v) {
